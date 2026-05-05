@@ -9,7 +9,6 @@ class CustomEmail implements \Magento\Framework\Option\ArrayInterface
      */
     public function toOptionArray()
     {
- 
         return [
             ['value' => 0, 'label' => __('No email')],
             ['value' => 1, 'label' => __('Payment Success')],

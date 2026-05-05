@@ -45,8 +45,6 @@ class ConfigProvider implements ConfigProviderInterface
 				$config['payment']['euplatesc']['rate'][$i]['nr']=explode(",",$this->euplatesc->getNrRate($code));
 				$i++;
 			}
-			
-			
 		}
 		
         return $config;

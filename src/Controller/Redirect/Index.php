@@ -6,30 +6,52 @@
 
 namespace EuroPayment\EuPlatesc\Controller\Redirect;
 
+use EuroPayment\EuPlatesc\Model\EpPay;
+use Magento\Checkout\Model\Session;
+use Magento\Framework\App\Action\HttpGetActionInterface;
+use Magento\Framework\Controller\Result\RedirectFactory;
+
 /**
- * Responsible for loading page content.
- *
- * This is a basic controller that only loads the corresponding layout file. It may duplicate other such
- * controllers, and thus it is considered tech debt. This code duplication will be resolved in future releases.
+ * Redirects customer to EuPlatesc payment gateway.
  */
-class Index extends \Magento\Framework\App\Action\Action
+class Index implements HttpGetActionInterface
 {
-	private $checkoutSession;
+    /**
+     * @var EpPay
+     */
+    private $paymentMethod;
 
+    /**
+     * @var Session
+     */
+    private $checkoutSession;
+
+    /**
+     * @var RedirectFactory
+     */
+    private $resultRedirectFactory;
+
+    /**
+     * @param EpPay           $paymentMethod
+     * @param Session         $checkoutSession
+     * @param RedirectFactory $resultRedirectFactory
+     */
     public function __construct(
-        \Magento\Framework\App\Action\Context $context,
-		\Magento\Checkout\Model\Session $checkoutSession
+        EpPay           $paymentMethod,
+        Session         $checkoutSession,
+        RedirectFactory $resultRedirectFactory
     ) {
-        parent::__construct($context);
-		$this->checkoutSession=$checkoutSession;
-    }
-   
-    public function execute()
-    {   
-        $paymentMethod = $this->_objectManager->create('EuroPayment\EuPlatesc\Model\EpPay');
-		$orderid = $this->checkoutSession->getLastRealOrderId();
-        $resultRedirect = $this->resultRedirectFactory->create()->setUrl($paymentMethod->getPostData($orderid));
-        return $resultRedirect;
+        $this->paymentMethod         = $paymentMethod;
+        $this->checkoutSession       = $checkoutSession;
+        $this->resultRedirectFactory = $resultRedirectFactory;
     }
 
+    /**
+     * @return \Magento\Framework\Controller\ResultInterface
+     */
+    public function execute()
+    {
+        $orderId = $this->checkoutSession->getLastRealOrderId();
+        return $this->resultRedirectFactory->create()->setUrl($this->paymentMethod->getPostData($orderId));
+    }
 }

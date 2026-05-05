@@ -6,44 +6,77 @@
 
 namespace EuroPayment\EuPlatesc\Controller\Index;
 
-/**
- * Responsible for loading page content.
- *
- * This is a basic controller that only loads the corresponding layout file. It may duplicate other such
- * controllers, and thus it is considered tech debt. This code duplication will be resolved in future releases.
- */
-class Index extends \Magento\Framework\App\Action\Action
-{
-    /** @var \Magento\Framework\View\Result\PageFactory  */
-    protected $resultPageFactory;
-    protected $formKey;
+use EuroPayment\EuPlatesc\Model\EpPay;
+use Magento\Framework\App\Action\HttpPostActionInterface;
+use Magento\Framework\App\CsrfAwareActionInterface;
+use Magento\Framework\App\Request\InvalidRequestException;
+use Magento\Framework\App\RequestInterface;
+use Magento\Framework\Controller\Result\RawFactory;
 
-    public function __construct(
-        \Magento\Framework\App\Action\Context $context,
-		\Magento\Framework\Data\Form\FormKey $formKey,
-		\Magento\Framework\App\RequestInterface $request,
-        \Magento\Framework\View\Result\PageFactory $resultPageFactory
-    ) {
-		$this->formKey = $formKey;
-		$request->setParam('form_key', $this->formKey->getFormKey());
-        $this->resultPageFactory = $resultPageFactory;
-        parent::__construct($context);
-    }
+/**
+ * IPN callback handler for EuPlatesc payment gateway.
+ * Receives POST notifications from EuPlatesc and updates order status.
+ */
+class Index implements HttpPostActionInterface, CsrfAwareActionInterface
+{
     /**
-     * Load the page defined in view/frontend/layout/samplenewpage_index_index.xml
-     *
-     * @return \Magento\Framework\View\Result\Page
+     * @var EpPay
+     */
+    private $paymentMethod;
+
+    /**
+     * @var RawFactory
+     */
+    private $rawFactory;
+
+    /**
+     * @var RequestInterface
+     */
+    private $request;
+
+    /**
+     * @param EpPay            $paymentMethod
+     * @param RawFactory       $rawFactory
+     * @param RequestInterface $request
+     */
+    public function __construct(
+        EpPay            $paymentMethod,
+        RawFactory       $rawFactory,
+        RequestInterface $request
+    ) {
+        $this->paymentMethod = $paymentMethod;
+        $this->rawFactory    = $rawFactory;
+        $this->request       = $request;
+    }
+
+    /**
+     * @return \Magento\Framework\Controller\ResultInterface
      */
     public function execute()
-    {   //load model
-        /* @var $paymentMethod \Magento\Authorizenet\Model\DirectPost */
-        $paymentMethod = $this->_objectManager->create('EuroPayment\EuPlatesc\Model\EpPay');
+    {
+        $data     = $this->request->getPostValue();
+        $response = $this->paymentMethod->process($data);
 
-        //get request data
-        $data = $this->getRequest()->getPostValue();
+        $result = $this->rawFactory->create();
+        $result->setHeader('Content-Type', 'text/plain');
+        $result->setContents($response);
 
-        $paymentMethod->process($data);
-        //return $this->resultPageFactory->create();
+        return $result;
     }
 
+    /**
+     * EuPlatesc IPN calls do not carry a CSRF token — disable validation.
+     */
+    public function createCsrfValidationException(RequestInterface $request): ?InvalidRequestException
+    {
+        return null;
+    }
+
+    /**
+     * EuPlatesc IPN calls do not carry a CSRF token — skip validation.
+     */
+    public function validateForCsrf(RequestInterface $request): ?bool
+    {
+        return true;
+    }
 }
