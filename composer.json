@@ -1,0 +1,25 @@
+{
+    "name": "liquidlab-agency/magento2-euplatesc-payment",
+    "description": "EuPlatesc payment gateway for Magento 2",
+    "type": "magento2-module",
+    "version": "1.0.0",
+    "license": "MIT",
+    "require": {
+        "php": ">=7.4.0",
+        "magento/framework": "*",
+        "magento/module-payment": "*",
+        "magento/module-sales": "*",
+        "magento/module-checkout": "*"
+    },
+    "suggest": {
+        "liquidlab-agency/hyva-checkout-euplatesc-payment": "Hyva Checkout integration for EuPlatesc"
+    },
+    "autoload": {
+        "files": [
+            "src/registration.php"
+        ],
+        "psr-4": {
+            "EuroPayment\\EuPlatesc\\": "src/"
+        }
+    }
+}
