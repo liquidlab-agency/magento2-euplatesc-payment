@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Module-local PHPUnit config — runs EuroPayment_EuPlatesc UNIT tests in isolation.
+  This package uses a src/ layout, so its Test/Unit lives under src/ and is not matched by the
+  project-wide dev/tests/unit glob. Invoke directly:
+    bin/clinotty php vendor/bin/phpunit -c vendor/liquidlab-agency/magento2-euplatesc-payment/phpunit.xml.dist
+  vendor/ is a named volume — after a host edit run:
+    bin/copytocontainer vendor/liquidlab-agency/magento2-euplatesc-payment
+-->
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="https://schema.phpunit.de/10.5/phpunit.xsd"
+         bootstrap="../../autoload.php"
+         colors="true"
+         beStrictAboutOutputDuringTests="true"
+         beStrictAboutTestsThatDoNotTestAnything="true"
+         failOnRisky="true"
+         failOnWarning="true"
+         cacheDirectory=".phpunit.cache">
+    <testsuites>
+        <testsuite name="EuroPayment_EuPlatesc Unit Tests">
+            <directory>src/Test/Unit</directory>
+        </testsuite>
+    </testsuites>
+    <source>
+        <include>
+            <directory>src/Model</directory>
+        </include>
+        <exclude>
+            <directory>src/Test</directory>
+        </exclude>
+    </source>
+</phpunit>

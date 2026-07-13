@@ -30,6 +30,8 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
     protected $orderFactory;
 	protected $_url;
 
+	protected $encryptor;
+
 	public function __construct(
         \Magento\Framework\Model\Context $context,
         \Magento\Framework\Registry $registry,
@@ -44,12 +46,14 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 		\Magento\Store\Model\StoreManagerInterface $storeManager,
 		\Magento\Sales\Model\Order\Email\Sender\OrderSender $orderSender,
 		\Magento\Framework\UrlInterface $urlBuilder,
+		\Magento\Framework\Encryption\EncryptorInterface $encryptor,
         \Magento\Framework\Model\ResourceModel\AbstractResource $resource = null,
         \Magento\Framework\Data\Collection\AbstractDb $resourceCollection = null,
         array $data = []){
 		$this->_orderSender = $orderSender;
 		$this->_url = $urlBuilder;
 		$this->_storeManager = $storeManager;
+		$this->encryptor = $encryptor;
         $this->orderFactory = $orderFactory;
 
         parent::__construct($context,
@@ -95,6 +99,12 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 		 return $this->getOrder($orderId)->getPayment()->getAdditionalInformation();
 	}
 
+    /**
+     * NB: loadByIncrementId() returns an EMPTY order model (getId() === null) when the increment id does
+     * not exist — it never returns null. The IPN handlers in process() therefore guard with
+     * `$order && $order->getId()` (SEC-22) so a forged / mistyped invoice_id cannot drive
+     * setState()->save() on an empty model (which would persist a phantom, order-less "canceled" row).
+     */
     protected function getOrder($orderId)
     {
         $orderFactory=$this->orderFactory;
@@ -182,6 +192,56 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 		return $this->hmacsha1($key, $str);
 	}
 
+	private function getMerchKey(): string
+	{
+		$stored = (string) $this->getConfigData('merch_key');
+		if ($stored === '') {
+			return '';
+		}
+
+		// SEC-13: the key is stored encrypted (Encrypted backend model on the system.xml
+		// merch_key field). getConfigData() returns the RAW value, so decrypt it here. A
+		// legacy plaintext key (pre-encryption installs) has no "<n>:<n>:" prefix and is
+		// returned verbatim so existing merchants keep signing with zero downtime; decrypt()
+		// is guarded because an unsupported cipher version would otherwise throw and break
+		// the payment redirect / every IPN verification.
+		if (preg_match('/^\d+:\d+:/', $stored) === 1) {
+			try {
+				$decrypted = $this->encryptor->decrypt($stored);
+			} catch (\Throwable $e) {
+				$decrypted = '';
+			}
+			if ($decrypted !== '') {
+				return $decrypted;
+			}
+		}
+
+		return $stored;
+	}
+
+	/**
+	 * SEC-13 capture guard: only register a capture when the order exists, was actually
+	 * placed with this payment method (blocks forged IPNs steering foreign orders), and —
+	 * when the gateway reports an amount — that amount matches the order total (blocks
+	 * tampered / underpaid amounts).
+	 */
+	private function isIpnCaptureAllowed($order, $reportedAmount = null): bool
+	{
+		if (!$order || !$order->getId()) {
+			return false;
+		}
+		$payment = $order->getPayment();
+		if (!$payment || $payment->getMethod() !== $this->_code) {
+			return false;
+		}
+		if ($reportedAmount !== null
+			&& abs((float) $reportedAmount - (float) $order->getGrandTotal()) >= 0.01) {
+			return false;
+		}
+
+		return true;
+	}
+
 	public function getPostData($orderId)
     {
 		$serverName = parse_url($this->_storeManager->getStore()->getBaseUrl(), PHP_URL_HOST);
@@ -196,7 +256,7 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 			'nonce'       => bin2hex(random_bytes(16)),
 		];
 
-		$dataAll['fp_hash'] = strtoupper($this->euplatesc_mac($dataAll,$this->getConfigData('merch_key')));
+		$dataAll['fp_hash'] = strtoupper($this->euplatesc_mac($dataAll,$this->getMerchKey()));
 
 		$dataAll['fname'] = $this->getCustomerName($orderId);
 		$dataAll['lname'] = $this->getCustomerName($orderId,false);
@@ -246,18 +306,18 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 				'invoice_id' => addslashes(trim($responseData['invoice_id'] ?? '')),
 				'nonce'      => addslashes(trim($responseData['nonce'] ?? '')),
 			];
-			$zcrsp['fp_hash'] = strtoupper($this->euplatesc_mac($zcrsp, $this->getConfigData('merch_key')));
+			$zcrsp['fp_hash'] = strtoupper($this->euplatesc_mac($zcrsp, $this->getMerchKey()));
 			$fp_hash = addslashes(trim($responseData['fp_hash'] ?? ''));
-			if($zcrsp['fp_hash']===$fp_hash) {
+			if (hash_equals((string) $zcrsp['fp_hash'], (string) $fp_hash)) {
 				$id = $responseData['invoice_id'];
 				$order = $this->getOrder($id);
-				if ($order) {
+				if ($order && $order->getId()) {
 					if($responseData['sec_status']==8 or $responseData['sec_status']==9){
 						$response = "Successfully completed";
 						$payment = $order->getPayment();
-						if (true === isset($payment) && false === empty($payment)) {
+						if ($payment && $this->isIpnCaptureAllowed($order)) {
 							$order->setState(Order::STATE_PROCESSING)->setStatus($order->getConfig()->getStateDefaultStatus(Order::STATE_PROCESSING));
-							$payment->registerCaptureNotification($order->getGrandTotal());
+							$payment->registerCaptureNotification((float) $order->getGrandTotal());
 							$order->setPayment($payment);
 							$order->save();
 							if($this->getConfigData('emails_send')==1 || $this->getConfigData('emails_send')==3){
@@ -290,19 +350,19 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 				'sec_status' => addslashes(trim($responseData['sec_status'] ?? '')),
 			];
 
-			$zcrsp['fp_hash'] = strtoupper($this->euplatesc_mac($zcrsp, $this->getConfigData('merch_key')));
+			$zcrsp['fp_hash'] = strtoupper($this->euplatesc_mac($zcrsp, $this->getMerchKey()));
 
 			$fp_hash = addslashes(trim($responseData['fp_hash'] ?? ''));
-			if($zcrsp['fp_hash']===$fp_hash)  {
+			if (hash_equals((string) $zcrsp['fp_hash'], (string) $fp_hash)) {
 				$id = $responseData['invoice_id'];
 				$order = $this->getOrder($id);
-				if ($order) {
+				if ($order && $order->getId()) {
 					if($responseData['action']=="0") {
 						if($responseData['sec_status']==8 or $responseData['sec_status']==9){
 							$payment = $order->getPayment();
-							if (true === isset($payment) && false === empty($payment)) {
+							if ($payment && $this->isIpnCaptureAllowed($order, $responseData['amount'])) {
 								$order->setState(Order::STATE_PROCESSING)->setStatus($order->getConfig()->getStateDefaultStatus(Order::STATE_PROCESSING));
-								$payment->registerCaptureNotification($responseData['amount']);
+								$payment->registerCaptureNotification((float) $order->getGrandTotal());
 								$order->setPayment($payment);
 								$order->save();
 								if($this->getConfigData('emails_send')==1 || $this->getConfigData('emails_send')==3){
@@ -339,19 +399,19 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 				'nonce'      => addslashes(trim($responseData['nonce'] ?? '')),
 			];
 
-			$zcrsp['fp_hash'] = strtoupper($this->euplatesc_mac($zcrsp, $this->getConfigData('merch_key')));
+			$zcrsp['fp_hash'] = strtoupper($this->euplatesc_mac($zcrsp, $this->getMerchKey()));
 
 			$fp_hash = addslashes(trim($responseData['fp_hash'] ?? ''));
-			if($zcrsp['fp_hash']==$fp_hash) {
+			if (hash_equals((string) $zcrsp['fp_hash'], (string) $fp_hash)) {
 				$id = $responseData['invoice_id'];
 				$order = $this->getOrder($id);
-				if ($order) {
+				if ($order && $order->getId()) {
 					if ($responseData['action']==0) {
 						$response = "Success";
 						$payment = $order->getPayment();
-						if (true === isset($payment) && false === empty($payment)) {
+						if ($payment && $this->isIpnCaptureAllowed($order, $responseData['amount'])) {
 							$order->setState(Order::STATE_PROCESSING)->setStatus($order->getConfig()->getStateDefaultStatus(Order::STATE_PROCESSING));
-							$payment->registerCaptureNotification($responseData['amount']);
+							$payment->registerCaptureNotification((float) $order->getGrandTotal());
 							$order->setPayment($payment);
 							$order->save();
 							if($this->getConfigData('emails_send')==1 || $this->getConfigData('emails_send')==3){
