@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+
+<!--
+/**
+ * Copyright © - LiquidLab Agency - All rights reserved.
+ * See LICENSE.txt for license details.
+ */
+-->
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="urn:magento:framework:ObjectManager/etc/config.xsd">
+    <type name="Magento\Sales\Model\Order\Email\Sender\OrderSender">
+        <plugin name="euplatesc_suppress_order_email_on_pending_payment"
+                type="EuroPayment\EuPlatesc\Plugin\SuppressOrderEmailOnPendingPayment"/>
+    </type>
+</config>
