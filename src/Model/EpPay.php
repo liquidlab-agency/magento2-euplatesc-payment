@@ -268,6 +268,8 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 		}
 
 		$dataAll['ExtraData[successurl]'] = $this->_url->getUrl('checkout/onepage/success/');
+		$dataAll['ExtraData[failedurl]'] = $this->_url->getUrl('euplatesc/cancel');
+		$dataAll['ExtraData[backtosite]'] = $this->_url->getUrl('euplatesc/cancel');
 		$dataAll['ExtraData[ep_method]'] = 'get';
 		$dataAll['ExtraData[silenturl]'] = $this->_url->getUrl('euplatesc/index');
 
