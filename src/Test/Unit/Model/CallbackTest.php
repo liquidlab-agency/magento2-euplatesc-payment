@@ -185,6 +185,7 @@ class CallbackTest extends EpPayTestCase
     public function testFailureChangesNothingOnAnOrderThatIsNotWaiting(string $type, string $state): void
     {
         $this->row['state'] = $state;
+        $this->row['email_sent'] = true;
         $this->config['emails_send'] = '3';
 
         $this->assertSame(self::FAILED_ANSWER[$type], $this->method()->process($this->report($type, false)));
@@ -295,11 +296,25 @@ class CallbackTest extends EpPayTestCase
         $this->assertSame(['canceled'], $this->emails);
     }
 
-    public function testAmountMismatchRecordsNothing(): void
+    public function testAmountMismatchRecordsNothingAndLeavesOneNote(): void
     {
-        $this->method()->process($this->report('standard', true, ['amount' => '1.00']));
+        $method = $this->method();
+
+        $method->process($this->report('standard', true, ['amount' => '1.00']));
+        $method->process($this->report('standard', true, ['amount' => '1.00']));
 
         $this->assertOrderUntouched('pending_payment');
+        $this->assertCount(1, $this->notes);
+        foreach (['does not match', 'EP-123', '1.00', 'RON'] as $part) {
+            $this->assertStringContainsString($part, $this->notes[0]);
+        }
+
+        $sources = [];
+        foreach (file(dirname(__DIR__, 3) . '/i18n/ro_RO.csv') as $line) {
+            [$source] = str_getcsv($line, ',', '"', '');
+            $sources[] = strtr($source, ['%1' => 'EP-123', '%2' => '1.00', '%3' => 'RON']);
+        }
+        $this->assertContains($this->notes[0], $sources);
     }
 
     public function testUnknownOrderIsReported(): void

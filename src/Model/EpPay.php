@@ -284,12 +284,8 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
             || strcasecmp((string) $order->getOrderCurrencyCode(), (string) $reportedCurrency) === 0;
     }
 
-    private function registerPayment(
-        $order,
-        Phrase $unrecordedNote,
-        $reportedAmount = null,
-        $reportedCurrency = null
-    ): void {
+    private function registerPayment($order, Phrase $unrecordedNote, array $report = []): void
+    {
         if (!$this->isEppayOrder($order)) {
             return;
         }
@@ -302,9 +298,11 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
             return;
         }
 
-        if (!$this->isOrderCurrency($order, $reportedCurrency)
-            || !$this->isIpnCaptureAllowed($order, $reportedAmount)
+        // The manual verification message has no amount or currency to compare.
+        if (!$this->isOrderCurrency($order, $report['curr'] ?? null)
+            || !$this->isIpnCaptureAllowed($order, $report['amount'] ?? null)
         ) {
+            $this->addNoteOnce($order, (string) $this->getMismatchNote($report));
             return;
         }
 
@@ -323,21 +321,24 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 
     private function cancelUnpaidOrder($order, $reportedCurrency = null): void
     {
-        if (!$this->isEppayOrder($order)
-            || !$this->isAwaitingPayment($order)
-            || !$this->isOrderCurrency($order, $reportedCurrency)
-        ) {
+        if (!$this->isEppayOrder($order) || !$this->isOrderCurrency($order, $reportedCurrency)) {
             return;
         }
 
-        // Cancelling through the service also releases reserved stock and coupon uses.
-        if (!$this->orderManagement->cancel((int) $order->getId())) {
+        if ($this->isAwaitingPayment($order)) {
+            // Cancelling through the service also releases reserved stock and coupon uses.
+            if (!$this->orderManagement->cancel((int) $order->getId())) {
+                return;
+            }
+            // Reloaded because the copy in hand still has the state from before the cancel.
+            $order = $this->getOrder($order->getIncrementId());
+        } elseif ($order->getState() !== Order::STATE_CANCELED || $order->getEmailSent()) {
+            // A cancelled order still gets the e-mail once: the shopper's return can cancel it before this report.
             return;
         }
 
         if ($this->getConfigData('emails_send') == 2 || $this->getConfigData('emails_send') == 3) {
-            // Reloaded because the copy in hand still has the state from before the cancel.
-            $this->_orderSender->send($this->getOrder($order->getIncrementId()));
+            $this->_orderSender->send($order);
         }
     }
 
@@ -359,6 +360,17 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
             'EuPlatesc reported a successful payment for this order, but it was not recorded because the order '
             . 'is no longer awaiting payment. Please check it in your EuPlatesc account. '
             . 'Payment ID: %1, amount: %2 %3.',
+            $report['ep_id'],
+            $report['amount'],
+            $report['curr']
+        );
+    }
+
+    private function getMismatchNote(array $report): Phrase
+    {
+        return __(
+            'EuPlatesc reported a successful payment that does not match the amount and currency of this order, '
+            . 'so it was not recorded. Please check it in your EuPlatesc account. Payment ID: %1, amount: %2 %3.',
             $report['ep_id'],
             $report['amount'],
             $report['curr']
@@ -484,12 +496,7 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 				if ($order && $order->getId()) {
 					if($responseData['action']=="0") {
 						if($responseData['sec_status']==8 or $responseData['sec_status']==9){
-                            $this->registerPayment(
-                                $order,
-                                $this->getUnrecordedPaymentNote($zcrsp),
-                                $zcrsp['amount'],
-                                $zcrsp['curr']
-                            );
+                            $this->registerPayment($order, $this->getUnrecordedPaymentNote($zcrsp), $zcrsp);
 						}
 					} else {
                         $this->cancelUnpaidOrder($order, $zcrsp['curr']);
@@ -524,12 +531,7 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 				if ($order && $order->getId()) {
 					if ($responseData['action']==0) {
 						$response = "Success";
-                        $this->registerPayment(
-                            $order,
-                            $this->getUnrecordedPaymentNote($zcrsp),
-                            $zcrsp['amount'],
-                            $zcrsp['curr']
-                        );
+                        $this->registerPayment($order, $this->getUnrecordedPaymentNote($zcrsp), $zcrsp);
 					}else{
 						$response = "Fail";
                         $this->cancelUnpaidOrder($order, $zcrsp['curr']);

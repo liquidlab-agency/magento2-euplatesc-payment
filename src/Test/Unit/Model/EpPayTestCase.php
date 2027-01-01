@@ -56,6 +56,7 @@ abstract class EpPayTestCase extends TestCase
         'base_total_paid' => 0.0,
         'currency' => 'RON',
         'invoiced' => false,
+        'email_sent' => null,
     ];
 
     /** @var float[] */
@@ -96,6 +97,7 @@ abstract class EpPayTestCase extends TestCase
         $sender = $this->createMock(OrderSender::class);
         $sender->method('send')->willReturnCallback(function (Order $order): bool {
             $this->emails[] = $order->getState();
+            $this->row['email_sent'] = true;
             return true;
         });
 
@@ -168,6 +170,7 @@ abstract class EpPayTestCase extends TestCase
         $order->method('getBaseTotalPaid')->willReturn($data->base_total_paid);
         $order->method('getOrderCurrencyCode')->willReturn($data->currency);
         $order->method('hasInvoices')->willReturn($data->invoiced);
+        $order->method('getEmailSent')->willReturnCallback(fn () => $this->row['email_sent']);
         $order->method('getState')->willReturnCallback(fn () => $data->state);
         $order->method('setState')->willReturnCallback(function ($state) use ($data, $order): Order {
             $data->state = $state;

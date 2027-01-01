@@ -93,7 +93,7 @@ class CurrencyTest extends EpPayTestCase
         $this->method()->process($this->report($type, $paid, ['curr' => 'RON']));
 
         $this->assertOrderUntouched('pending_payment');
-        $this->assertSame([], $this->notes);
+        $this->assertCount($paid ? 1 : 0, $this->notes);
     }
 
     /**
