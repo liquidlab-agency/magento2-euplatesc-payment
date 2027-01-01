@@ -83,6 +83,11 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
         return $this->_storeManager->getStore()->getCurrentCurrency()->getCode();
     }
 
+    public function getOrderCurrency($orderId)
+    {
+        return $this->getOrder($orderId)->getOrderCurrencyCode();
+    }
+
 	public function getCustomerName($orderId, $first=true)
 	{
 		if($first)
@@ -272,8 +277,19 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
         return !in_array($order->getState(), $notWaiting, true) && (float) $order->getBaseTotalPaid() <= 0;
     }
 
-    private function registerPayment($order, Phrase $unrecordedNote, $reportedAmount = null): void
+    private function isOrderCurrency($order, $reportedCurrency): bool
     {
+        // The manual verification message carries no currency.
+        return $reportedCurrency === null
+            || strcasecmp((string) $order->getOrderCurrencyCode(), (string) $reportedCurrency) === 0;
+    }
+
+    private function registerPayment(
+        $order,
+        Phrase $unrecordedNote,
+        $reportedAmount = null,
+        $reportedCurrency = null
+    ): void {
         if (!$this->isEppayOrder($order)) {
             return;
         }
@@ -286,14 +302,17 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
             return;
         }
 
-        if (!$this->isIpnCaptureAllowed($order, $reportedAmount)) {
+        if (!$this->isOrderCurrency($order, $reportedCurrency)
+            || !$this->isIpnCaptureAllowed($order, $reportedAmount)
+        ) {
             return;
         }
 
         $order->setState(Order::STATE_PROCESSING)
             ->setStatus($order->getConfig()->getStateDefaultStatus(Order::STATE_PROCESSING));
         $payment = $order->getPayment();
-        $payment->registerCaptureNotification((float) $order->getGrandTotal());
+        // Core compares a capture with the base amount due, whatever currency the customer paid in.
+        $payment->registerCaptureNotification((float) $order->getBaseGrandTotal());
         $order->setPayment($payment);
         $order->save();
 
@@ -302,9 +321,12 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
         }
     }
 
-    private function cancelUnpaidOrder($order): void
+    private function cancelUnpaidOrder($order, $reportedCurrency = null): void
     {
-        if (!$this->isEppayOrder($order) || !$this->isAwaitingPayment($order)) {
+        if (!$this->isEppayOrder($order)
+            || !$this->isAwaitingPayment($order)
+            || !$this->isOrderCurrency($order, $reportedCurrency)
+        ) {
             return;
         }
 
@@ -349,7 +371,7 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 
 		$dataAll = [
 			'amount'      => $this->getAmount($orderId),
-			'curr'        => $this->getCurrency(),
+            'curr'        => $this->getOrderCurrency($orderId),
 			'invoice_id'  => $orderId,
 			'order_desc'  => "Plata online " . $serverName,
 			'merch_id'    => $this->getConfigData('merch_id'),
@@ -465,11 +487,12 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
                             $this->registerPayment(
                                 $order,
                                 $this->getUnrecordedPaymentNote($zcrsp),
-                                $zcrsp['amount']
+                                $zcrsp['amount'],
+                                $zcrsp['curr']
                             );
 						}
 					} else {
-                        $this->cancelUnpaidOrder($order);
+                        $this->cancelUnpaidOrder($order, $zcrsp['curr']);
 					}
 				}else{
 					$response = "err inv";
@@ -501,10 +524,15 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 				if ($order && $order->getId()) {
 					if ($responseData['action']==0) {
 						$response = "Success";
-                        $this->registerPayment($order, $this->getUnrecordedPaymentNote($zcrsp), $zcrsp['amount']);
+                        $this->registerPayment(
+                            $order,
+                            $this->getUnrecordedPaymentNote($zcrsp),
+                            $zcrsp['amount'],
+                            $zcrsp['curr']
+                        );
 					}else{
 						$response = "Fail";
-                        $this->cancelUnpaidOrder($order);
+                        $this->cancelUnpaidOrder($order, $zcrsp['curr']);
 					}
 				}else{
 					$response = "err inv";

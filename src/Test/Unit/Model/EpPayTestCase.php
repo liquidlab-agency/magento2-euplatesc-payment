@@ -20,6 +20,7 @@ use Magento\Framework\ObjectManagerInterface;
 use Magento\Framework\UrlInterface;
 use Magento\Sales\Api\OrderManagementInterface;
 use Magento\Sales\Model\Order;
+use Magento\Sales\Model\Order\Address;
 use Magento\Sales\Model\Order\Config as OrderConfig;
 use Magento\Sales\Model\Order\Email\Sender\OrderSender;
 use Magento\Sales\Model\Order\Payment;
@@ -68,6 +69,7 @@ abstract class EpPayTestCase extends TestCase
 
     protected int $saves = 0;
     protected bool $cancellable = true;
+    protected ?Address $billingAddress = null;
     protected ?StoreManagerInterface $storeManager = null;
     protected ?UrlInterface $urlBuilder = null;
     protected ?EncryptorInterface $encryptor = null;
@@ -159,6 +161,7 @@ abstract class EpPayTestCase extends TestCase
         $order->method('getId')->willReturn($data->id);
         $order->method('getIncrementId')->willReturn('000000007');
         $order->method('getPayment')->willReturn($payment);
+        $order->method('getBillingAddress')->willReturn($this->billingAddress);
         $order->method('getConfig')->willReturn($config);
         $order->method('getGrandTotal')->willReturn($data->grand_total);
         $order->method('getBaseGrandTotal')->willReturn($data->base_grand_total);
