@@ -7,6 +7,7 @@ namespace EuroPayment\EuPlatesc\Model;
 
 use Magento\Quote\Api\Data\CartInterface;
 use Magento\Payment\Model\Method\AbstractMethod;
+use Magento\Framework\Phrase;
 use Magento\Sales\Model\Order;
 use Magento\Store\Model\StoreManagerInterface;
 
@@ -32,6 +33,8 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 
 	protected $encryptor;
 
+    private $orderManagement;
+
 	public function __construct(
         \Magento\Framework\Model\Context $context,
         \Magento\Framework\Registry $registry,
@@ -47,6 +50,7 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 		\Magento\Sales\Model\Order\Email\Sender\OrderSender $orderSender,
 		\Magento\Framework\UrlInterface $urlBuilder,
 		\Magento\Framework\Encryption\EncryptorInterface $encryptor,
+        \Magento\Sales\Api\OrderManagementInterface $orderManagement,
         \Magento\Framework\Model\ResourceModel\AbstractResource $resource = null,
         \Magento\Framework\Data\Collection\AbstractDb $resourceCollection = null,
         array $data = []){
@@ -55,6 +59,7 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 		$this->_storeManager = $storeManager;
 		$this->encryptor = $encryptor;
         $this->orderFactory = $orderFactory;
+        $this->orderManagement = $orderManagement;
 
         parent::__construct($context,
             $registry,
@@ -76,6 +81,11 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 	public function getCurrency()
     {
         return $this->_storeManager->getStore()->getCurrentCurrency()->getCode();
+    }
+
+    public function getOrderCurrency($orderId)
+    {
+        return $this->getOrder($orderId)->getOrderCurrencyCode();
     }
 
 	public function getCustomerName($orderId, $first=true)
@@ -118,6 +128,17 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
         $stateObject->setState($state);
         $stateObject->setStatus($state);
         $stateObject->setIsNotified(false);
+    }
+
+    public function isAvailable(?CartInterface $quote = null)
+    {
+        // The gateway cannot be used without both values, so the method is not offered.
+        $storeId = $quote ? $quote->getStoreId() : null;
+        if ((string) $this->getConfigData('merch_id', $storeId) === '' || $this->getMerchKey($storeId) === '') {
+            return false;
+        }
+
+        return parent::isAvailable($quote);
     }
 
     public function getGateUrl(){
@@ -192,32 +213,23 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 		return $this->hmacsha1($key, $str);
 	}
 
-	private function getMerchKey(): string
-	{
-		$stored = (string) $this->getConfigData('merch_key');
-		if ($stored === '') {
-			return '';
-		}
+    private function getMerchKey($storeId = null): string
+    {
+        $stored = (string) $this->getConfigData('merch_key', $storeId);
 
-		// SEC-13: the key is stored encrypted (Encrypted backend model on the system.xml
-		// merch_key field). getConfigData() returns the RAW value, so decrypt it here. A
-		// legacy plaintext key (pre-encryption installs) has no "<n>:<n>:" prefix and is
-		// returned verbatim so existing merchants keep signing with zero downtime; decrypt()
-		// is guarded because an unsupported cipher version would otherwise throw and break
-		// the payment redirect / every IPN verification.
-		if (preg_match('/^\d+:\d+:/', $stored) === 1) {
-			try {
-				$decrypted = $this->encryptor->decrypt($stored);
-			} catch (\Throwable $e) {
-				$decrypted = '';
-			}
-			if ($decrypted !== '') {
-				return $decrypted;
-			}
-		}
+        // getConfigData() returns the raw value. The admin field stores it encrypted, with a "<n>:<n>:"
+        // prefix; a key saved before that is plain text and is used as it is.
+        if (preg_match('/^\d+:\d+:/', $stored) !== 1) {
+            return $stored;
+        }
 
-		return $stored;
-	}
+        // A value that cannot be decrypted is not a key.
+        try {
+            return (string) $this->encryptor->decrypt($stored);
+        } catch (\Throwable $e) {
+            return '';
+        }
+    }
 
 	/**
 	 * SEC-13 capture guard: only register a capture when the order exists, was actually
@@ -242,13 +254,136 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 		return true;
 	}
 
+    private function isEppayOrder($order): bool
+    {
+        $payment = $order->getPayment();
+
+        return $payment && $payment->getMethod() === $this->_code;
+    }
+
+    private function isAwaitingPayment($order): bool
+    {
+        // A custom "New Order Status" is stored as the state, so the states past waiting are listed.
+        $notWaiting = [
+            Order::STATE_PROCESSING,
+            Order::STATE_COMPLETE,
+            Order::STATE_CLOSED,
+            Order::STATE_CANCELED,
+            Order::STATE_HOLDED,
+            Order::STATE_PAYMENT_REVIEW,
+        ];
+
+        // An order invoiced by hand can keep its waiting state, so the paid total is checked too.
+        return !in_array($order->getState(), $notWaiting, true) && (float) $order->getBaseTotalPaid() <= 0;
+    }
+
+    private function isOrderCurrency($order, $reportedCurrency): bool
+    {
+        // The manual verification message carries no currency.
+        return $reportedCurrency === null
+            || strcasecmp((string) $order->getOrderCurrencyCode(), (string) $reportedCurrency) === 0;
+    }
+
+    private function registerPayment($order, Phrase $unrecordedNote, array $report = []): void
+    {
+        if (!$this->isEppayOrder($order)) {
+            return;
+        }
+
+        if (!$this->isAwaitingPayment($order)) {
+            // No invoice means the money is not recorded anywhere, so the merchant has to be told.
+            if (!$order->hasInvoices()) {
+                $this->addNoteOnce($order, (string) $unrecordedNote);
+            }
+            return;
+        }
+
+        // The manual verification message has no amount or currency to compare.
+        if (!$this->isOrderCurrency($order, $report['curr'] ?? null)
+            || !$this->isIpnCaptureAllowed($order, $report['amount'] ?? null)
+        ) {
+            $this->addNoteOnce($order, (string) $this->getMismatchNote($report));
+            return;
+        }
+
+        $order->setState(Order::STATE_PROCESSING)
+            ->setStatus($order->getConfig()->getStateDefaultStatus(Order::STATE_PROCESSING));
+        $payment = $order->getPayment();
+        // Core compares a capture with the base amount due, whatever currency the customer paid in.
+        $payment->registerCaptureNotification((float) $order->getBaseGrandTotal());
+        $order->setPayment($payment);
+        $order->save();
+
+        if ($this->getConfigData('emails_send') == 1 || $this->getConfigData('emails_send') == 3) {
+            $this->_orderSender->send($order);
+        }
+    }
+
+    private function cancelUnpaidOrder($order, $reportedCurrency = null): void
+    {
+        if (!$this->isEppayOrder($order) || !$this->isOrderCurrency($order, $reportedCurrency)) {
+            return;
+        }
+
+        if ($this->isAwaitingPayment($order)) {
+            // Cancelling through the service also releases reserved stock and coupon uses.
+            if (!$this->orderManagement->cancel((int) $order->getId())) {
+                return;
+            }
+            // Reloaded because the copy in hand still has the state from before the cancel.
+            $order = $this->getOrder($order->getIncrementId());
+        } elseif ($order->getState() !== Order::STATE_CANCELED || $order->getEmailSent()) {
+            // A cancelled order still gets the e-mail once: the shopper's return can cancel it before this report.
+            return;
+        }
+
+        if ($this->getConfigData('emails_send') == 2 || $this->getConfigData('emails_send') == 3) {
+            $this->_orderSender->send($order);
+        }
+    }
+
+    private function addNoteOnce($order, string $note): void
+    {
+        foreach ($order->getStatusHistoryCollection() as $entry) {
+            if ($entry->getComment() === $note) {
+                return;
+            }
+        }
+
+        // Only the history entry is saved, the order itself stays as it is.
+        $order->addCommentToStatusHistory($note)->save();
+    }
+
+    private function getUnrecordedPaymentNote(array $report): Phrase
+    {
+        return __(
+            'EuPlatesc reported a successful payment for this order, but it was not recorded because the order '
+            . 'is no longer awaiting payment. Please check it in your EuPlatesc account. '
+            . 'Payment ID: %1, amount: %2 %3.',
+            $report['ep_id'],
+            $report['amount'],
+            $report['curr']
+        );
+    }
+
+    private function getMismatchNote(array $report): Phrase
+    {
+        return __(
+            'EuPlatesc reported a successful payment that does not match the amount and currency of this order, '
+            . 'so it was not recorded. Please check it in your EuPlatesc account. Payment ID: %1, amount: %2 %3.',
+            $report['ep_id'],
+            $report['amount'],
+            $report['curr']
+        );
+    }
+
 	public function getPostData($orderId)
     {
 		$serverName = parse_url($this->_storeManager->getStore()->getBaseUrl(), PHP_URL_HOST);
 
 		$dataAll = [
 			'amount'      => $this->getAmount($orderId),
-			'curr'        => $this->getCurrency(),
+            'curr'        => $this->getOrderCurrency($orderId),
 			'invoice_id'  => $orderId,
 			'order_desc'  => "Plata online " . $serverName,
 			'merch_id'    => $this->getConfigData('merch_id'),
@@ -294,6 +429,14 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 	//ipn check start
     public function process($responseData): string
     {
+        // Gateway messages are accepted only once a merchant key is configured.
+        if ($this->getMerchKey() === '') {
+            if (isset($responseData['cart_id'])) {
+                return '';
+            }
+            return isset($responseData['invoice_id']) ? 'Invalid signature' : 'e0';
+        }
+
 		$response = '';
 
 		/*THIS CAN BE IGNORED IF THE ACCOUNT DOES NOT HAVE SEC_STATUS ACTIVE - START*/
@@ -316,24 +459,16 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 				if ($order && $order->getId()) {
 					if($responseData['sec_status']==8 or $responseData['sec_status']==9){
 						$response = "Successfully completed";
-						$payment = $order->getPayment();
-						if ($payment && $this->isIpnCaptureAllowed($order)) {
-							$order->setState(Order::STATE_PROCESSING)->setStatus($order->getConfig()->getStateDefaultStatus(Order::STATE_PROCESSING));
-							$payment->registerCaptureNotification((float) $order->getGrandTotal());
-							$order->setPayment($payment);
-							$order->save();
-							if($this->getConfigData('emails_send')==1 || $this->getConfigData('emails_send')==3){
-								$this->_orderSender->send($order);
-							}
-						}
+                        $this->registerPayment($order, __(
+                            'EuPlatesc reported a successful payment for this order, but it was not recorded '
+                            . 'because the order is no longer awaiting payment. Please check it in your '
+                            . 'EuPlatesc account. Reference: %1.',
+                            $zcrsp['cart_id']
+                        ));
 					}
 					if($responseData['sec_status']==5 or $responseData['sec_status']==6){
 						$response = "Tranzaction failed";
-						$order->setState(Order::STATE_CANCELED)->setStatus($order->getConfig()->getStateDefaultStatus(Order::STATE_CANCELED));
-						$order->save();
-						if($this->getConfigData('emails_send')==2 || $this->getConfigData('emails_send')==3){
-							$this->_orderSender->send($order);
-						}
+                        $this->cancelUnpaidOrder($order);
 					}
 				}
 			}
@@ -361,24 +496,10 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 				if ($order && $order->getId()) {
 					if($responseData['action']=="0") {
 						if($responseData['sec_status']==8 or $responseData['sec_status']==9){
-							$payment = $order->getPayment();
-							if ($payment && $this->isIpnCaptureAllowed($order, $responseData['amount'])) {
-								$order->setState(Order::STATE_PROCESSING)->setStatus($order->getConfig()->getStateDefaultStatus(Order::STATE_PROCESSING));
-								$payment->registerCaptureNotification((float) $order->getGrandTotal());
-								$order->setPayment($payment);
-								$order->save();
-								if($this->getConfigData('emails_send')==1 || $this->getConfigData('emails_send')==3){
-									$this->_orderSender->send($order);
-								}
-							}
+                            $this->registerPayment($order, $this->getUnrecordedPaymentNote($zcrsp), $zcrsp);
 						}
 					} else {
-						$order->setState(Order::STATE_CANCELED)->setStatus($order->getConfig()->getStateDefaultStatus(Order::STATE_CANCELED));
-						$order->save();
-
-						if($this->getConfigData('emails_send')==2 || $this->getConfigData('emails_send')==3){
-							$this->_orderSender->send($order);
-						}
+                        $this->cancelUnpaidOrder($order, $zcrsp['curr']);
 					}
 				}else{
 					$response = "err inv";
@@ -410,23 +531,10 @@ class EpPay extends \Magento\Payment\Model\Method\AbstractMethod
 				if ($order && $order->getId()) {
 					if ($responseData['action']==0) {
 						$response = "Success";
-						$payment = $order->getPayment();
-						if ($payment && $this->isIpnCaptureAllowed($order, $responseData['amount'])) {
-							$order->setState(Order::STATE_PROCESSING)->setStatus($order->getConfig()->getStateDefaultStatus(Order::STATE_PROCESSING));
-							$payment->registerCaptureNotification((float) $order->getGrandTotal());
-							$order->setPayment($payment);
-							$order->save();
-							if($this->getConfigData('emails_send')==1 || $this->getConfigData('emails_send')==3){
-								$this->_orderSender->send($order);
-							}
-						}
+                        $this->registerPayment($order, $this->getUnrecordedPaymentNote($zcrsp), $zcrsp);
 					}else{
 						$response = "Fail";
-						$order->setState(Order::STATE_CANCELED)->setStatus($order->getConfig()->getStateDefaultStatus(Order::STATE_CANCELED));
-						$order->save();
-						if($this->getConfigData('emails_send')==2 || $this->getConfigData('emails_send')==3){
-							$this->_orderSender->send($order);
-						}
+                        $this->cancelUnpaidOrder($order, $zcrsp['curr']);
 					}
 				}else{
 					$response = "err inv";

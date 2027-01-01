@@ -31,22 +31,34 @@ class ConfigProvider implements ConfigProviderInterface
     public function getConfig()
     {
         $config = [];
-		$config['payment']['euplatesc']['ratestatus']=$this->euplatesc->getRateStatus();
-		if($this->euplatesc->getRateStatus()){
-			
-			$config['payment']['euplatesc']['ratedisplay']=$this->euplatesc->rateDisplay();
-			
-			$rateactive=explode(",",$this->euplatesc->getRate());
-			
-			$i=0;
-			foreach ($rateactive as $code) {
-				$config['payment']['euplatesc']['rate'][$i]['code']=$code;
-				$config['payment']['euplatesc']['rate'][$i]['name']=$this->rate[$code];
-				$config['payment']['euplatesc']['rate'][$i]['nr']=explode(",",$this->euplatesc->getNrRate($code));
-				$i++;
-			}
-		}
-		
+        $config['payment']['euplatesc']['ratestatus'] = $this->euplatesc->getRateStatus();
+        if ($this->euplatesc->getRateStatus()) {
+            $config['payment']['euplatesc']['ratedisplay'] = $this->euplatesc->rateDisplay();
+
+            $rates = $this->getActiveRates();
+            $config['payment']['euplatesc']['rate'] = $rates;
+            // With no bank to pick there is nothing to show.
+            $config['payment']['euplatesc']['ratestatus'] = $rates !== [];
+        }
+
         return $config;
+    }
+
+    private function getActiveRates(): array
+    {
+        $rates = [];
+        // The saved list can be empty, or name a bank this module no longer offers.
+        foreach (explode(',', (string) $this->euplatesc->getRate()) as $code) {
+            if (!isset($this->rate[$code])) {
+                continue;
+            }
+            $rates[] = [
+                'code' => $code,
+                'name' => $this->rate[$code],
+                'nr' => explode(',', (string) $this->euplatesc->getNrRate($code)),
+            ];
+        }
+
+        return $rates;
     }
 }
